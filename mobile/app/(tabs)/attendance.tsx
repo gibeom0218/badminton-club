@@ -101,11 +101,22 @@ function formatDisplayDate(isoDate: string): string {
   return `${y}.${m}.${d} (${weekday})`;
 }
 
-/** 제목 + 요일 표시. 예: 정기 모임 (화) */
+/** 제목 + 요일 표시. 예: 정기 모임 (화) — 이미 요일이 있으면 그대로 */
 function formatSessionTitle(title: string, isoDate: string): string {
-  const weekday = weekdayKo(isoDate);
   const base = title?.trim() || '정기 모임';
+  if (/\([일월화수목금토]\)$/.test(base)) return base;
+  const weekday = weekdayKo(isoDate);
   return weekday ? `${base} (${weekday})` : base;
+}
+
+/** 생성 모달 기본 제목. 예: 11월 21일 정기 모임 (토) */
+function buildDefaultSessionTitle(isoDate: string): string {
+  const date = parseLocalDate(isoDate);
+  if (!date) return '정기 모임';
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+  const weekday = WEEKDAY_KO[date.getDay()];
+  return `${month}월 ${day}일 정기 모임 (${weekday})`;
 }
 
 function showAlert(title: string, message: string) {
@@ -122,10 +133,13 @@ export default function AttendanceScreen() {
   const { user, isAdmin, logout } = useAuth();
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [createVisible, setCreateVisible] = useState(false);
-  const [title, setTitle] = useState('정기 모임');
+  const [title, setTitle] = useState(() => buildDefaultSessionTitle(todayIsoDate()));
   const [place, setPlace] = useState('일광초등학교');
   const [sessionDate, setSessionDate] = useState(todayIsoDate());
   const [memberSearch, setMemberSearch] = useState('');
+  const [attendanceFilter, setAttendanceFilter] = useState<
+    'all' | 'checked' | 'unchecked'
+  >('all');
   const [detailTab, setDetailTab] = useState<DetailTab>('attendance');
   const [matchModalVisible, setMatchModalVisible] = useState(false);
   const [editingMatchId, setEditingMatchId] = useState<number | null>(null);
@@ -303,16 +317,26 @@ export default function AttendanceScreen() {
   const attendanceList = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
     const attendedIds = new Set(selected?.attended_member_ids ?? []);
-    const filtered = q
+    let filtered = q
       ? members.filter((m) => m.name.toLowerCase().includes(q))
       : members;
+    if (attendanceFilter === 'checked') {
+      filtered = filtered.filter((m) => attendedIds.has(m.id));
+    } else if (attendanceFilter === 'unchecked') {
+      filtered = filtered.filter((m) => !attendedIds.has(m.id));
+    }
     return [...filtered].sort((a, b) => {
       const aOn = attendedIds.has(a.id) ? 0 : 1;
       const bOn = attendedIds.has(b.id) ? 0 : 1;
       if (aOn !== bOn) return aOn - bOn;
       return a.name.localeCompare(b.name, 'ko');
     });
-  }, [members, memberSearch, selected?.attended_member_ids]);
+  }, [
+    members,
+    memberSearch,
+    selected?.attended_member_ids,
+    attendanceFilter,
+  ]);
 
   const pickerCandidates = useMemo(() => {
     const q = playerSearch.trim().toLowerCase();
@@ -331,10 +355,16 @@ export default function AttendanceScreen() {
   }, [attendedMembers, playerSearch, teamA1, teamA2, teamB1, teamB2]);
 
   function openCreate() {
-    setTitle('정기 모임');
+    const today = todayIsoDate();
+    setSessionDate(today);
+    setTitle(buildDefaultSessionTitle(today));
     setPlace('일광초등학교');
-    setSessionDate(todayIsoDate());
     setCreateVisible(true);
+  }
+
+  function onCreateDateChange(nextDate: string) {
+    setSessionDate(nextDate);
+    setTitle(buildDefaultSessionTitle(nextDate));
   }
 
   function submitCreate() {
@@ -345,7 +375,7 @@ export default function AttendanceScreen() {
     }
     createMutation.mutate({
       session_date: date,
-      title: title.trim() || '정기 모임',
+      title: title.trim() || buildDefaultSessionTitle(date),
       place: place.trim() || null,
     });
   }
@@ -499,6 +529,7 @@ export default function AttendanceScreen() {
           detailTab={detailTab}
           onDetailTabChange={setDetailTab}
           members={attendanceList}
+          totalMemberCount={members.length}
           attendedMembers={attendedMembers}
           matches={matches}
           loading={
@@ -522,6 +553,8 @@ export default function AttendanceScreen() {
           }
           search={memberSearch}
           onSearchChange={setMemberSearch}
+          attendanceFilter={attendanceFilter}
+          onAttendanceFilterChange={setAttendanceFilter}
           onToggle={toggleAttendance}
           toggling={
             addAttendanceMutation.isPending ||
@@ -537,6 +570,7 @@ export default function AttendanceScreen() {
           onBack={() => {
             setSelectedId(null);
             setMemberSearch('');
+            setAttendanceFilter('all');
             setDetailTab('attendance');
             closeMatchModal();
           }}
@@ -920,9 +954,9 @@ export default function AttendanceScreen() {
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
-              <Text style={styles.modalTitle}>새 모임</Text>
+              <Text style={styles.modalTitle}>모임 만들기</Text>
               <Text style={styles.modalHint}>
-                sessions 테이블에 저장됩니다
+                날짜를 고르면 제목이 자동으로 채워집니다
               </Text>
 
               <Text style={styles.fieldLabel}>날짜</Text>
@@ -932,7 +966,7 @@ export default function AttendanceScreen() {
               <MonthCalendar
                 key={createVisible ? 'open' : 'closed'}
                 value={sessionDate}
-                onChange={setSessionDate}
+                onChange={onCreateDateChange}
               />
 
               <Text style={[styles.fieldLabel, styles.fieldSpaced]}>제목</Text>
@@ -940,7 +974,7 @@ export default function AttendanceScreen() {
                 style={styles.input}
                 value={title}
                 onChangeText={setTitle}
-                placeholder="정기 모임"
+                placeholder="11월 21일 정기 모임 (토)"
                 placeholderTextColor={colors.textSecondary}
               />
 
@@ -988,6 +1022,7 @@ function SessionDetailView({
   detailTab,
   onDetailTabChange,
   members,
+  totalMemberCount,
   attendedMembers,
   matches,
   loading,
@@ -1000,6 +1035,8 @@ function SessionDetailView({
   error,
   search,
   onSearchChange,
+  attendanceFilter,
+  onAttendanceFilterChange,
   onToggle,
   toggling,
   isAdmin,
@@ -1019,6 +1056,7 @@ function SessionDetailView({
   detailTab: DetailTab;
   onDetailTabChange: (tab: DetailTab) => void;
   members: Member[];
+  totalMemberCount: number;
   attendedMembers: Member[];
   matches: Match[];
   loading: boolean;
@@ -1031,6 +1069,8 @@ function SessionDetailView({
   error?: string;
   search: string;
   onSearchChange: (v: string) => void;
+  attendanceFilter: 'all' | 'checked' | 'unchecked';
+  onAttendanceFilterChange: (v: 'all' | 'checked' | 'unchecked') => void;
   onToggle: (memberId: number) => void;
   toggling: boolean;
   isAdmin: boolean;
@@ -1140,6 +1180,45 @@ function SessionDetailView({
       <View style={styles.checkBody}>
         {detailTab === 'attendance' ? (
           <View style={styles.tabPanel}>
+            <View style={styles.attendanceSummaryBar}>
+              <Text style={styles.attendanceSummaryText}>
+                출석 {attendedSet.size} / 전체 {totalMemberCount}명
+              </Text>
+              {!isAdmin ? (
+                <Text style={styles.attendanceReadonlyHint}>조회만 가능</Text>
+              ) : (
+                <Text style={styles.attendanceTapHint}>이름 탭해서 체크</Text>
+              )}
+            </View>
+
+            <View style={styles.filterRow}>
+              {(
+                [
+                  { key: 'all', label: '전체' },
+                  { key: 'checked', label: '출석' },
+                  { key: 'unchecked', label: '미출석' },
+                ] as const
+              ).map((chip) => {
+                const on = attendanceFilter === chip.key;
+                return (
+                  <Pressable
+                    key={chip.key}
+                    style={[styles.filterChip, on && styles.filterChipOn]}
+                    onPress={() => onAttendanceFilterChange(chip.key)}
+                  >
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        on && styles.filterChipTextOn,
+                      ]}
+                    >
+                      {chip.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
             <View style={styles.searchBox}>
               <TextInput
                 style={styles.searchInput}
@@ -1157,16 +1236,16 @@ function SessionDetailView({
                 </Pressable>
               )}
             </View>
-            <Text style={styles.searchResultHint}>
-              {search.trim()
-                ? `"${search.trim()}" 결과 ${members.length}명`
-                : `전체 ${members.length}명 · 출석한 회원이 위에 표시됩니다`}
-            </Text>
 
             <StateView
               loading={loading}
               error={error}
-              empty={!loading && members.length === 0 && !search.trim()}
+              empty={
+                !loading &&
+                totalMemberCount === 0 &&
+                !search.trim() &&
+                attendanceFilter === 'all'
+              }
               emptyText="등록된 회원이 없습니다. 회원 탭에서 먼저 추가하세요."
             >
               <FlatList
@@ -1187,7 +1266,13 @@ function SessionDetailView({
                 ListEmptyComponent={
                   <View style={styles.emptyBox}>
                     <Text style={styles.emptyText}>
-                      “{search.trim()}” 검색 결과가 없습니다
+                      {search.trim()
+                        ? `“${search.trim()}” 검색 결과가 없습니다`
+                        : attendanceFilter === 'checked'
+                          ? '출석한 회원이 없습니다'
+                          : attendanceFilter === 'unchecked'
+                            ? '미출석 회원이 없습니다'
+                            : '회원이 없습니다'}
                     </Text>
                   </View>
                 }
@@ -1197,48 +1282,41 @@ function SessionDetailView({
                   return (
                     <Pressable
                       style={({ pressed }) => [
-                        styles.memberRow,
+                        styles.attendRow,
+                        checked && styles.attendRowOn,
                         pressed && styles.pressed,
                       ]}
                       disabled={!isAdmin || toggling || !session}
                       onPress={() => onToggle(item.id)}
                     >
+                      <View style={styles.attendRowMain}>
+                        <Text
+                          style={[
+                            styles.attendName,
+                            checked && styles.attendNameOn,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.name}
+                        </Text>
+                        {!!item.grade && (
+                          <Text style={styles.attendGrade}>{item.grade}</Text>
+                        )}
+                      </View>
                       <View
                         style={[
-                          styles.avatar,
-                          checked && styles.avatarChecked,
+                          styles.attendToggle,
+                          checked && styles.attendToggleOn,
                         ]}
                       >
                         <Text
                           style={[
-                            styles.avatarText,
-                            checked && styles.avatarTextChecked,
+                            styles.attendToggleText,
+                            checked && styles.attendToggleTextOn,
                           ]}
                         >
-                          {item.name.slice(0, 1)}
+                          {checked ? '출석' : '체크'}
                         </Text>
-                      </View>
-                      <View style={styles.memberInfo}>
-                        <Text style={styles.memberName}>{item.name}</Text>
-                        <Text style={styles.memberMeta}>
-                          {[
-                            item.gender,
-                            item.grade,
-                            `${item.wins ?? 0}승 ${item.losses ?? 0}패`,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </Text>
-                      </View>
-                      <View
-                        style={[
-                          styles.checkbox,
-                          checked && styles.checkboxOn,
-                        ]}
-                      >
-                        {checked && (
-                          <Text style={styles.checkboxMark}>✓</Text>
-                        )}
                       </View>
                     </Pressable>
                   );
@@ -2227,6 +2305,109 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.primary,
     paddingLeft: 8,
+  },
+  attendanceSummaryBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  attendanceSummaryText: {
+    fontFamily: fonts.bodyBold,
+    fontSize: 15,
+    color: colors.text,
+  },
+  attendanceTapHint: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.textSecondary,
+  },
+  attendanceReadonlyHint: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.textSecondary,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+  },
+  filterChipOn: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primarySoft,
+  },
+  filterChipText: {
+    fontFamily: fonts.bodyMedium,
+    fontSize: 13,
+    color: colors.textSecondary,
+  },
+  filterChipTextOn: {
+    color: colors.primary,
+  },
+  attendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 4,
+  },
+  attendRowOn: {
+    backgroundColor: 'rgba(22, 138, 90, 0.06)',
+    marginHorizontal: -4,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+  },
+  attendRowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 0,
+  },
+  attendName: {
+    fontFamily: fonts.bodyBold,
+    fontSize: 16,
+    color: colors.text,
+    flexShrink: 1,
+  },
+  attendNameOn: {
+    color: colors.court,
+  },
+  attendGrade: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: colors.textSecondary,
+  },
+  attendToggle: {
+    minWidth: 58,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+  },
+  attendToggleOn: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primary,
+  },
+  attendToggleText: {
+    fontFamily: fonts.bodyBold,
+    fontSize: 13,
+    color: colors.textSecondary,
+  },
+  attendToggleTextOn: {
+    color: colors.white,
   },
   memberRow: {
     flexDirection: 'row',
